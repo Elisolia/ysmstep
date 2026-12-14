@@ -65,7 +65,7 @@ public final class RemoteSteps {
 
     public static void onTemplate(Profile template) {
         pendingTemplate = template;
-        StepHud.message("服务器里这个模型有现成档案：" + template.summary() + "  —— /ysmstep apply 套用");
+        StepHud.forceMessage("服务器里这个模型有现成档案：" + template.summary() + "  —— /ysmstep apply 套用");
     }
 
     public static Profile takeTemplate() {

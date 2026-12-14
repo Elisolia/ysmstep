@@ -140,6 +140,18 @@ public class PreviewScreen extends Screen {
     private int tapPauseTicks = 0;
     private String hint = "";
 
+    /** 面板试听用的周期游标（和 StepTimer 同一套拍位规则）。 */
+    private double localPhase = 0;
+    private double localLastBeat = 0;
+    private double localNextBeat = 0;
+    private boolean localNextA = true;
+    private boolean localInit = false;
+
+    /** 正在拖的拍位：0 = 半步，1 = 一步，-1 = 没拖。 */
+    private int draggingBeat = -1;
+    /** 相位条的屏幕坐标（drawPhase 里更新，鼠标事件用）。 */
+    private int barX0, barX1, barY, barH;
+
     private FlatButton tapBtn;
     private FlatSlider cycleSlider;
     private FlatSlider offsetSlider;
@@ -262,7 +274,8 @@ public class PreviewScreen extends Screen {
                 () -> Component.literal("触拍校准　" + Math.min(StepCommands.tapProgress(), 4) + " / 4"),
                 () -> StepCommands.tapProgress() > 0, b -> onTap());
         tapBtn.setTooltip(Tooltip.create(Component.literal(
-                "跟着模型脚步落地连点 4 下以上，自动算出动画周期。\n"
+                "跟着模型脚步落地连点 4 下以上：自动算出动画周期，\n"
+                        + "并按你点下去的相位校准「半步 / 一步」两个落点。\n"
                         + "面板打开时节拍器静音，你按一下响一声，方便对拍子。")));
         addRenderableWidget(tapBtn);
         y += ROW_H + ROW_GAP;
@@ -427,7 +440,8 @@ public class PreviewScreen extends Screen {
         Minecraft mc = Minecraft.getInstance();
         boolean viaPf = PFCompat.requestOneStep(mc.player);
         String msg = viaPf ? "试听（Presence Footsteps 音色）" : StepTimer.testStep();
-        String tap = StepCommands.tap();
+        double phase = playMode != 0 ? localPhase : YsmClient.TIMER.phase();
+        String tap = StepCommands.tap(phase);
         if (tap != null) {
             msg = tap;
         }
@@ -454,6 +468,8 @@ public class PreviewScreen extends Screen {
     private void setPlay(int mode) {
         playMode = mode;
         localAcc = 0;
+        localInit = false;
+        localPhase = 0;
         runOverride = (mode == 2);
         Player p = Minecraft.getInstance().player;
         if (p != null) {
@@ -472,19 +488,41 @@ public class PreviewScreen extends Screen {
     @Override
     public void tick() {
         super.tick();
-        if (tapPauseTicks > 0) {
-            tapPauseTicks--;
-            return;
-        }
         if (playMode == 0) {
             return;
         }
-        double interval = YsmClient.CONFIG.stepIntervalTicks();
-        localAcc += 1.0;
-        if (localAcc >= interval) {
-            localAcc -= interval;
-            StepTimer.testStep();
-            YsmClient.TIMER.stepFlash = 4;
+        // 触拍后的静音期：相位照常走（模型也在走），只是不响，免得盖住你点的拍子
+        boolean paused = tapPauseTicks > 0;
+        if (paused) {
+            tapPauseTicks--;
+        }
+        StepConfig cfg = YsmClient.CONFIG;
+        double T = Math.max(2.0, cfg.cycleSeconds * 20.0 * (playMode == 2 ? cfg.runFactor : 1.0));
+        double off = cfg.offsetSeconds * 20.0 / T;
+        double a = wrapFrac(cfg.beatA - off);
+        double b = wrapFrac(cfg.beatB - off);
+        if (!localInit) {
+            localInit = true;
+            localPhase = 0;
+            localNextA = true;
+            localNextBeat = a;
+            localLastBeat = b;
+        }
+        double prev = localPhase;
+        localPhase += 1.0 / T;
+        boolean wrapped = localPhase >= 1.0;
+        if (wrapped) {
+            localPhase -= 1.0;
+        }
+        if (crossedFrac(prev, localPhase, wrapped, localNextBeat)) {
+            boolean wasA = localNextA;
+            localNextA = !wasA;
+            localLastBeat = localNextBeat;
+            localNextBeat = wasA ? b : a;
+            if (!paused) {
+                StepTimer.testStep();
+                YsmClient.TIMER.stepFlash = 4;
+            }
         }
     }
 
@@ -624,17 +662,12 @@ public class PreviewScreen extends Screen {
         g.drawString(font, "周期与相位", x + 12, y + 8, DIM, false);
 
         StepConfig c = YsmClient.CONFIG;
-        // 面板开着、且选了走/跑时，看的是面板自己那套试听节拍器；
-        // 否则看游戏内的节拍器（站着不动时它本来就停在 0%）。
-        double interval = Math.max(1.0, c.stepIntervalTicks());
-        double within;
+        // 一个完整循环：两拍落点由 beatA / beatB 决定，拖动竖线可调。
+        double phase = playMode != 0 ? localPhase : YsmClient.TIMER.phase();
         String state;
         if (playMode != 0) {
-            within = Math.max(0.0, Math.min(1.0, localAcc / interval));
             state = playMode == 2 ? "试听·奔跑" : "试听·行走";
         } else {
-            interval = YsmClient.TIMER.dbgInterval > 0.01 ? YsmClient.TIMER.dbgInterval : interval;
-            within = Math.max(0.0, Math.min(1.0, YsmClient.TIMER.dbgAcc / interval));
             state = c.enabled ? (YsmClient.TIMER.dbgMoving ? "游戏内·走着" : "游戏内·停着") : "总开关关";
         }
 
@@ -642,32 +675,89 @@ public class PreviewScreen extends Screen {
         int bx1 = x + w - 12;
         int by = y + 30;
         int bh = 12;
+        barX0 = bx0;
+        barX1 = bx1;
+        barY = by;
+        barH = bh;
+
         g.fill(bx0, by, bx1, by + bh, TRACK);
-        int phX = bx0 + (int) ((bx1 - bx0) * within);
+        int phX = bx0 + (int) Math.round((bx1 - bx0) * Math.max(0.0, Math.min(1.0, phase)));
         g.fill(bx0, by, phX, by + bh, TRACK_FILL);
 
         if (YsmClient.TIMER.stepFlash > 0) {
             g.fill(bx0, by, bx1, by + bh, 0x22FFC24D);
         }
 
-        // 半步 / 一步刻度
-        int midX = bx0 + (bx1 - bx0) / 2;
-        g.fill(midX - 1, by - 3, midX + 1, by + bh + 3, LINE);
-        g.fill(bx1 - 1, by - 3, bx1, by + bh + 3, LINE);
+        // 两个落点：半步（beatA）与一步（beatB）
+        drawBeatHandle(g, bx0, bx1, by, bh, c.beatA, false);
+        drawBeatHandle(g, bx0, bx1, by, bh, c.beatB, true);
 
+        // 当前相位游标
         g.fill(Math.max(bx0, phX - 1), by - 4, Math.min(bx1, phX + 1), by + bh + 4, ACCENT);
 
         g.drawString(font, "0", bx0, by + bh + 5, FAINT, false);
-        centered(g, font, "半步", midX, by + bh + 5, FAINT);
-        String one = "一步";
-        g.drawString(font, one, bx1 - font.width(one), by + bh + 5, FAINT, false);
 
-        String line = String.format("当前相位 %.0f%%　·　%s", within * 100, state);
+        String line = String.format("当前 %.0f%%　·　半步 %.0f%%　一步 %.0f%%　·　%s",
+                phase * 100, c.beatA * 100, c.beatB * 100, state);
         g.drawString(font, line, x + 12, by + bh + 20, DIM, false);
 
         if (!hint.isEmpty() && y + h - 16 > by + bh + 20) {
             g.drawString(font, trim(hint, bx1 - bx0), x + 12, y + h - 16, HINT, false);
         }
+    }
+
+    /** 画一个拍位竖线 + 下面的字；拖动时高亮。 */
+    private void drawBeatHandle(GuiGraphics g, int bx0, int bx1, int by, int bh, double frac, boolean oneStep) {
+        int hx = bx0 + (int) Math.round((bx1 - bx0) * Math.max(0.0, Math.min(1.0, frac)));
+        boolean hot = draggingBeat >= 0 && draggingBeat == (oneStep ? 1 : 0);
+        int color = hot ? 0xFFFFFFFF : LINE;
+        g.fill(hx - 1, by - 3, hx + 1, by + bh + 3, color);
+        String label = oneStep ? "一步" : "半步";
+        Font font = Minecraft.getInstance().font;
+        int lx = hx - font.width(label) / 2;
+        lx = Math.max(bx0, Math.min(bx1 - font.width(label), lx));
+        g.drawString(font, label, lx, by + bh + 5, hot ? ACCENT : FAINT, false);
+    }
+
+    /** 鼠标下的拍位竖线：0 = 半步，1 = 一步，-1 = 没点到。 */
+    private int beatHandleAt(double mx, double my) {
+        if (barX1 <= barX0 || my < barY - 6 || my > barY + barH + 6) {
+            return -1;
+        }
+        double aX = barX0 + (barX1 - barX0) * YsmClient.CONFIG.beatA;
+        double bX = barX0 + (barX1 - barX0) * YsmClient.CONFIG.beatB;
+        double da = Math.abs(mx - aX);
+        double db = Math.abs(mx - bX);
+        if (da <= 6 && da <= db) {
+            return 0;
+        }
+        if (db <= 6) {
+            return 1;
+        }
+        return -1;
+    }
+
+    private void dragBeatTo(double mx) {
+        if (draggingBeat < 0 || barX1 <= barX0) {
+            return;
+        }
+        double frac = Math.max(0.0, Math.min(1.0, (mx - barX0) / (double) (barX1 - barX0)));
+        StepConfig c = YsmClient.CONFIG;
+        c.moveBeat(draggingBeat == 0, frac);
+        localInit = false;
+        hint = String.format("半步 %.0f%% · 一步 %.0f%%", c.beatA * 100, c.beatB * 100);
+    }
+
+    private static double wrapFrac(double v) {
+        double r = v - Math.floor(v);
+        return r;
+    }
+
+    private static boolean crossedFrac(double prev, double now, boolean wrapped, double pos) {
+        if (!wrapped) {
+            return prev < pos && pos <= now;
+        }
+        return pos > prev || pos <= now;
     }
 
     private void drawPlayer(GuiGraphics g, Player player, float cx, float cy, float scale, float partial) {
@@ -748,6 +838,10 @@ public class PreviewScreen extends Screen {
 
     @Override
     public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
+        if (draggingBeat >= 0) {
+            dragBeatTo(mx);
+            return true;
+        }
         if (inPreview(mx, my)) {
             if (button == 0) {
                 panX += (float) dx;
@@ -761,6 +855,17 @@ public class PreviewScreen extends Screen {
             }
         }
         return super.mouseDragged(mx, my, button, dx, dy);
+    }
+
+    @Override
+    public boolean mouseReleased(double mx, double my, int button) {
+        if (draggingBeat >= 0) {
+            dragBeatTo(mx);
+            draggingBeat = -1;
+            YsmClient.CONFIG.save();
+            return true;
+        }
+        return super.mouseReleased(mx, my, button);
     }
 
     @Override
@@ -780,6 +885,14 @@ public class PreviewScreen extends Screen {
             }
             openMenu = null;
             return true;
+        }
+        if (button == 0) {
+            int hit = beatHandleAt(mx, my);
+            if (hit >= 0) {
+                draggingBeat = hit;
+                dragBeatTo(mx);
+                return true;
+            }
         }
         return super.mouseClicked(mx, my, button);
     }

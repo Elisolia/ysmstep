@@ -22,6 +22,8 @@ import java.util.function.DoubleSupplier;
 public class StepCommands {
 
     private static final long[] TAPS = new long[16];
+    /** 每次触拍那一刻的周期位置（0..1）；NaN = 当时没有在走，位置未知。 */
+    private static final double[] TAP_PH = new double[16];
     private static int tapCount = 0;
 
     public static <S> void register(CommandDispatcher<S> d) {
@@ -222,8 +224,18 @@ public class StepCommands {
         return "cycle".equals(YsmClient.CONFIG.tapMode) ? "一拍 = 一整个循环" : "一拍 = 一只脚落地";
     }
 
-    /** 触拍一次，返回要显示的话。 */
+    /** 触拍一次（游戏内按键用：位置取游戏节拍器的相位）。 */
     public static String tap() {
+        return tap(YsmClient.TIMER.phase());
+    }
+
+    /**
+     * 触拍一次，返回要显示的话。
+     *
+     * @param phase 这一下落在周期里的位置（0..1）。面板试听时传预览的相位；
+     *              拿不到就传 NaN，只校准周期、不动两拍落点。
+     */
+    public static String tap(double phase) {
         long now = System.currentTimeMillis();
         if (tapCount > 0) {
             long dt = now - TAPS[(tapCount - 1) % TAPS.length];
@@ -231,7 +243,9 @@ public class StepCommands {
                 tapCount = 0;
             }
         }
-        TAPS[tapCount % TAPS.length] = now;
+        int slot = tapCount % TAPS.length;
+        TAPS[slot] = now;
+        TAP_PH[slot] = phase;
         tapCount++;
 
         int n = Math.min(tapCount, TAPS.length);
@@ -250,12 +264,61 @@ public class StepCommands {
         if (median <= 0.05) {
             return "间隔太短，重新点";
         }
-        double cycle = "cycle".equals(YsmClient.CONFIG.tapMode) ? median : median * 2.0;
+        boolean cycleMode = "cycle".equals(YsmClient.CONFIG.tapMode);
+        double cycle = cycleMode ? median : median * 2.0;
         YsmClient.CONFIG.cycleSeconds = StepConfig.clamp(cycle, 0.2, 4.0);
+
+        // 两拍落点：按触拍那一刻的相位，分奇偶两组各取圆均值
+        boolean moved = false;
+        double[] mean = new double[2];
+        int[] cnt = new int[2];
+        for (int g = 0; g < 2; g++) {
+            double sx = 0, sy = 0;
+            for (int i = g; i < n; i += 2) {
+                int idx = (tapCount - n + i) % TAPS.length;
+                double p = TAP_PH[idx];
+                if (Double.isNaN(p)) {
+                    continue;
+                }
+                sx += Math.cos(p * Math.PI * 2.0);
+                sy += Math.sin(p * Math.PI * 2.0);
+                cnt[g]++;
+            }
+            if (cnt[g] > 0) {
+                double ang = Math.atan2(sy, sx) / (Math.PI * 2.0);
+                mean[g] = ang - Math.floor(ang);
+            }
+        }
+        if (cycleMode) {
+            if (cnt[0] >= 2) {
+                double a = mean[0];
+                double b = wrap01(a + 0.5);
+                YsmClient.CONFIG.beatA = Math.min(a, b);
+                YsmClient.CONFIG.beatB = Math.max(a, b);
+                moved = true;
+            }
+        } else if (cnt[0] >= 2 && cnt[1] >= 2) {
+            double a = Math.min(mean[0], mean[1]);
+            double b = Math.max(mean[0], mean[1]);
+            if (b - a >= 0.05) {
+                YsmClient.CONFIG.beatA = a;
+                YsmClient.CONFIG.beatB = b;
+                moved = true;
+            }
+        }
+        YsmClient.CONFIG.normalizeBeats();
         YsmClient.CONFIG.save();
         tapCount = 0;
-        return String.format("采样 %d 拍 → 一拍 %.3fs → 周期 %.3fs 已保存",
-                n, median, YsmClient.CONFIG.cycleSeconds);
+        String pos = moved
+                ? String.format("，落点 %.0f%%/%.0f%%", YsmClient.CONFIG.beatA * 100, YsmClient.CONFIG.beatB * 100)
+                : "";
+        return String.format("采样 %d 拍 → 一拍 %.3fs → 周期 %.3fs%s 已保存",
+                n, median, YsmClient.CONFIG.cycleSeconds, pos);
+    }
+
+    private static double wrap01(double v) {
+        double r = v - Math.floor(v);
+        return r;
     }
 
     /** /ysmstep share [模型名]：把当前校准上传到服务端（可顺手记下模型名）。 */
@@ -299,7 +362,7 @@ public class StepCommands {
     }
 
     private static int tell(String text) {
-        StepHud.message(text);
+        StepHud.forceMessage(text);
         return 1;
     }
 }

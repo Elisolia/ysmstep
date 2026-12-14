@@ -67,6 +67,13 @@ public class StepConfig {
     public String runMode = "step";
     public String sneakMode = "step";
 
+    /**
+     * 两拍在周期里的落点（0..1，相对一个动画循环）。默认 0.5 / 1.0（均分两半）。
+     * 有些模型两脚间隔不均匀（例如 0.21s / 0.75s），调这两个值去对齐。
+     */
+    public double beatA = 0.5;
+    public double beatB = 1.0;
+
     /** 面板主题：dark = 夜间（默认），light = 昼间。 */
     public String theme = "dark";
 
@@ -107,6 +114,9 @@ public class StepConfig {
                     sneakMode = Mode.parse(read.sneakMode).id();
                     modelName = read.modelName == null ? "" : read.modelName.trim();
                     theme = "light".equals(read.theme) ? "light" : "dark";
+                    beatA = clamp(read.beatA, 0.0, 1.0);
+                    beatB = clamp(read.beatB, 0.0, 1.0);
+                    normalizeBeats();
                 }
             } else {
                 save();
@@ -129,6 +139,24 @@ public class StepConfig {
     /** 一步的间隔（tick）。 */
     public double stepIntervalTicks() {
         return cycleSeconds * 20.0 / 2.0;
+    }
+
+    /** 保证 beatA < beatB，且两拍之间至少留 5% 周期。 */
+    public void normalizeBeats() {
+        beatA = clamp(beatA, 0.0, 0.95);
+        beatB = clamp(beatB, 0.05, 1.0);
+        if (beatB - beatA < 0.05) {
+            beatB = Math.min(1.0, beatA + 0.05);
+        }
+    }
+
+    /** 面板拖拽用：把某一拍挪到 v（0..1），另一拍跟着让位。 */
+    public void moveBeat(boolean first, double v) {
+        if (first) {
+            beatA = clamp(v, 0.0, beatB - 0.05);
+        } else {
+            beatB = clamp(v, beatA + 0.05, 1.0);
+        }
     }
 
     public String summary() {

@@ -10,30 +10,41 @@ import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
- * 节拍器本体：玩家在跑动时按周期播一声脚步。
+ * 节拍器本体：玩家在跑动时按周期播一声脚步。（Fabric 版）
  *
- * 单位都是 tick（20 / 秒）。acc 攒满 interval 就响一声。
+ * 0.5.4 起用「周期内位置」调度：
+ *   周期是动画的一个循环（默认 1.0s），两拍落点由配置 beatA / beatB 决定
+ *   （默认 0.5 / 1.0，也就是均分两半）。
+ *   phase 每 tick 前进 1/T（T = 周期 tick 数），跨过 beatA / beatB 就响一声。
+ *   这样两拍可以不等距（比如 0.21s / 0.75s 那种模型）。
  *
- * 0.2.1 修的两个坑（2026-11-05 实测日志里抓到的）：
- * · 走过坎时 onGround 会抖一帧 → 以前会立刻把相位清零，节拍被"拽"一下。
- *   现在：空中不推进、但 4 tick 内的抖动不清相位。
- * · 空中不发声也不推进，落地后接着走原来的拍子。
+ * 视角摇晃用同一个相位：Bob.setSteps(拍序号 + 当前 interval 内进度)，
+ * 所以声音、镜头、面板上的游标是同一个钟。
+ *
+ * 老规则保留：
+ * · 过坎时 onGround 抖一帧：空中不推进、4 tick 内的抖动不清相位
+ * · 空中不发声也不推进，落地后接着走原来的拍子
  */
 public class StepTimer {
 
     /** 一次抖动最多容忍几 tick 不清相位。 */
     private static final int GRACE_TICKS = 4;
 
-    private double acc = 0.0;
+    /** 周期内位置（0..1）。 */
+    private double phase = 0.0;
+    /** 自起步以来过了多少拍（相位整数部分）。 */
+    private int beatIndex = 0;
+    /** 上一拍 / 下一拍在周期里的位置。 */
+    private double lastBeat = 0.5;
+    private double nextBeat = 0.5;
+    /** 下一拍是 A 吗（A = 半步，B = 一步）。 */
+    private boolean nextIsA = true;
+
     private boolean wasMoving = false;
     private int idleTicks = 0;
     private int tickCount = 0;
-
-    /** 累计走了多少步（小数部分由 acc 提供），给视角摇晃换算相位用。 */
-    private double stepsTotal = 0.0;
-
-    /** 最近一次算出的步间隔（tick）。停下后沿用，摇晃相位不会跳。 */
-    private double intervalNow = 0.0;
+    /** 上一次算出的周期（tick），停下后沿用。 */
+    private double cycleTicksNow = 20.0;
 
     /** HUD 闪点用：每响一声设成 4，然后慢慢减。 */
     public int stepFlash = 0;
@@ -51,12 +62,18 @@ public class StepTimer {
     public String dbgLast = "";
 
     public void reset() {
-        acc = 0.0;
+        phase = 0.0;
+        beatIndex = 0;
         wasMoving = false;
         idleTicks = 0;
-        stepsTotal = 0.0;
-        intervalNow = 0.0;
+        cycleTicksNow = 20.0;
+        rememberBeats(20.0, true);
         Bob.reset();
+    }
+
+    /** 周期内位置（0..1），面板画游标用。 */
+    public double phase() {
+        return phase;
     }
 
     public void tick() {
@@ -83,10 +100,11 @@ public class StepTimer {
         if (!active) {
             // 停下来超过 GRACE_TICKS 才算真的停：下一段起步从模型循环的起点重新开始
             if (++idleTicks > GRACE_TICKS) {
-                acc = cfg.offsetSeconds * 20.0;
+                phase = 0.0;
+                beatIndex = 0;
                 wasMoving = false;
+                rememberBeats(cycleTicksNow, true);
             }
-            dbgAcc = acc;
             publishPhase();
             heartbeat(p);
             return;
@@ -95,42 +113,97 @@ public class StepTimer {
 
         if (!p.onGround()) {
             // 空中：不推进也不清零（跳过坑、跳一下都不会打破拍子）
-            dbgAcc = acc;
             publishPhase();
             heartbeat(p);
             return;
         }
 
+        double cycle = cycleTicks(p, hs);
+        cycleTicksNow = cycle;
         if (!wasMoving) {
-            acc = cfg.offsetSeconds * 20.0;
+            phase = 0.0;
+            beatIndex = 0;
             wasMoving = true;
+            rememberBeats(cycle, true);
         }
 
-        double interval = intervalTicks(p, hs);
-        dbgInterval = interval;
-        intervalNow = interval;
-        acc += 1.0;
-        int guard = 0;
-        while (acc >= interval && guard++ < 8) {
-            acc -= interval;
-            // 面板打开时静音：让玩家自己按键试听，避免和节拍器混在一起听不清
+        double prev = phase;
+        phase += 1.0 / Math.max(1.0, cycle);
+        boolean wrapped = phase >= 1.0;
+        if (wrapped) {
+            phase -= 1.0;
+        }
+
+        // 跨过拍位：数拍、推进摇晃相位、响一声
+        if (crossed(prev, phase, wrapped, nextBeat, cycle)) {
+            boolean wasA = nextIsA;
+            nextIsA = !wasA;
+            lastBeat = nextBeat;
+            beatIndex++;
+            nextBeat = beatPos(wasA ? cfg.beatB : cfg.beatA, cycle);
             if (!muted) {
                 emit(p, modeFor(p));
             }
         }
-        dbgAcc = acc;
+
+        dbgInterval = forward(lastBeat, nextBeat) * cycle;
+        dbgAcc = forward(lastBeat, phase) * cycle;
         publishPhase();
         heartbeat(p);
     }
 
-    /** 把"走到第几步"换算成视角摇晃要的相位（每步 0.6 格，和原版脚步与距离的比例一致）。 */
+    /** 每步的相位（整数 = 第几拍，小数 = 这一拍走了多少）。 */
     private void publishPhase() {
-        double interval = intervalNow > 0.0 ? intervalNow : Math.max(1.0, YsmClient.CONFIG.stepIntervalTicks());
-        double within = acc / interval;
-        if (within < 0.0 || within > 1.0) {
+        double interval = forward(lastBeat, nextBeat);
+        double within = interval > 1.0e-4 ? forward(lastBeat, phase) / interval : 0.0;
+        if (within < 0.0) {
             within = 0.0;
+        } else if (within > 1.0) {
+            within = 1.0;
         }
-        Bob.setSteps(stepsTotal + within);
+        Bob.setSteps(beatIndex + within);
+    }
+
+    /** 起步 / 重置后把两拍的位置排好。 */
+    private void rememberBeats(double cycle, boolean startAtA) {
+        StepConfig cfg = YsmClient.CONFIG;
+        double a = beatPos(cfg.beatA, cycle);
+        double b = beatPos(cfg.beatB, cycle);
+        if (startAtA) {
+            nextIsA = true;
+            nextBeat = a;
+            lastBeat = b;
+        } else {
+            nextIsA = false;
+            nextBeat = b;
+            lastBeat = a;
+        }
+    }
+
+    /** 两拍在周期里的位置（已加相位偏移，落在 0..1）。 */
+    private double beatPos(double frac, double cycle) {
+        double off = YsmClient.CONFIG.offsetSeconds * 20.0 / Math.max(1.0, cycle);
+        double pos = frac - off;
+        pos -= Math.floor(pos);
+        return pos;
+    }
+
+    /** 从 from 往前走到 to 的距离（0..1，允许绕圈）。 */
+    private static double forward(double from, double to) {
+        double d = to - from;
+        d -= Math.floor(d);
+        return d;
+    }
+
+    /** 这一 tick 有没有跨过 pos。 */
+    private static boolean crossed(double prev, double now, boolean wrapped, double pos, double cycle) {
+        if (cycle < 2.0) {
+            return false;
+        }
+        if (!wrapped) {
+            return prev < pos && pos <= now;
+        }
+        return pos > prev || pos <= now;
     }
 
     private void heartbeat(LocalPlayer p) {
@@ -138,9 +211,9 @@ public class StepTimer {
             return;
         }
         StepDebug.log(String.format(
-                "t=%d en=%b og=%b hs=%.3f moving=%b acc=%.2f iv=%.2f steps=%d pose=%s",
+                "t=%d en=%b og=%b hs=%.3f moving=%b phase=%.3f beat=%d acc=%.2f iv=%.2f steps=%d pose=%s",
                 tickCount, YsmClient.CONFIG.enabled, p.onGround(), dbgSpeed, dbgMoving,
-                dbgAcc, dbgInterval, dbgSteps, p.getPose()));
+                phase, beatIndex, dbgAcc, dbgInterval, dbgSteps, p.getPose()));
     }
 
     /** 想不想走（不看 onGround：空中也算在走，只是不发声）。 */
@@ -153,7 +226,18 @@ public class StepTimer {
                 && !p.isSpectator();
     }
 
-    private double intervalTicks(LocalPlayer p, double hs) {
+    /** 当前状态的一个完整周期（tick，一个循环 = 两步）。 */
+    private double cycleTicks(LocalPlayer p, double hs) {
+        double T = cycleTicks(p) * 20.0;
+        if (YsmClient.CONFIG.speedFollow > 0) {
+            double scale = 1.0 + YsmClient.CONFIG.speedFollow * (hs / StepConfig.WALK_SPEED_REF - 1.0);
+            scale = Math.max(0.4, scale);
+            T /= scale;
+        }
+        return Math.max(2.0, T);
+    }
+
+    private double cycleTicks(LocalPlayer p) {
         StepConfig cfg = YsmClient.CONFIG;
         double cycle = cfg.cycleSeconds;
         if (p.isSprinting()) {
@@ -161,15 +245,7 @@ public class StepTimer {
         } else if (p.isShiftKeyDown()) {
             cycle *= cfg.sneakFactor;
         }
-
-        double interval = cycle * 20.0 / 2.0;
-
-        if (cfg.speedFollow > 0) {
-            double scale = 1.0 + cfg.speedFollow * (hs / StepConfig.WALK_SPEED_REF - 1.0);
-            scale = Math.max(0.4, scale);
-            interval /= scale;
-        }
-        return Math.max(1.0, interval);
+        return Math.max(0.1, cycle);
     }
 
     /** 当前状态该用哪种发声方式。 */
@@ -186,7 +262,6 @@ public class StepTimer {
 
     /** 一拍。 */
     private void emit(LocalPlayer p, Mode mode) {
-        stepsTotal += 1.0;
         switch (mode) {
             case NONE -> {
                 dbgSteps++;
@@ -263,15 +338,15 @@ public class StepTimer {
         if (!"step".equals(c.walkMode) || !"step".equals(c.runMode) || !"step".equals(c.sneakMode)) {
             modes = String.format(" 走=%s 跑=%s 潜=%s", c.walkMode, c.runMode, c.sneakMode);
         }
-        return String.format("YSM脚步 %s 周期 %.3fs(一步%.3fs) 相位 %+.3fs 跑x%.2f 跟随%.0f%%%s%s",
+        return String.format("YSM脚步 %s 周期 %.3fs(一步%.3fs) 拍位 %.0f%%/%.0f%% 跑x%.2f 跟随%.0f%%%s%s",
                 c.enabled ? "开" : "关", c.cycleSeconds, c.cycleSeconds / 2,
-                c.offsetSeconds, c.runFactor, c.speedFollow * 100, modes, pf);
+                c.beatA * 100, c.beatB * 100, c.runFactor, c.speedFollow * 100, modes, pf);
     }
 
     /** 实时状态行（HUD 第二行）。 */
     public String liveLine() {
-        return String.format("%s acc %.2f/%.2f og=%s hs=%.3f mov=%s steps=%d",
-                stepFlash > 0 ? "●" : "○", dbgAcc, dbgInterval,
+        return String.format("%s phase %.2f beat %d acc %.2f/%.2f og=%s hs=%.3f mov=%s steps=%d",
+                stepFlash > 0 ? "●" : "○", phase, beatIndex, dbgAcc, dbgInterval,
                 dbgOnGround ? "1" : "0", dbgSpeed, dbgMoving ? "1" : "0", dbgSteps);
     }
 
