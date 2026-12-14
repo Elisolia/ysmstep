@@ -3,6 +3,8 @@ package ysmstep;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
 import org.lwjgl.glfw.GLFW;
 
 /**
@@ -22,7 +24,16 @@ public class StepKeys {
     public static final KeyMapping TAP = new KeyMapping("key.ysmstep.tap", InputConstants.UNKNOWN.getValue(), CATEGORY);
     public static final KeyMapping HUD_TOGGLE = new KeyMapping("key.ysmstep.hud", InputConstants.UNKNOWN.getValue(), CATEGORY);
 
+    /**
+     * 0.5.3：打开设置面板，默认 Ctrl + Y。
+     * Fabric 没有 NeoForge 的 KeyModifier（那个能把修饰键存进绑定里），
+     * 所以这里绑 Y、Ctrl 在 poll 里自己判 —— 代价是控制界面里只显示 Y。
+     * 玩家改键之后就不再要求 Ctrl（见 poll 里的 isDefault 判断）。
+     */
+    public static final KeyMapping PANEL = new KeyMapping("key.ysmstep.panel", GLFW.GLFW_KEY_Y, CATEGORY);
+
     public static void register() {
+        KeyBindingHelper.registerKeyBinding(PANEL);
         KeyBindingHelper.registerKeyBinding(CYCLE_UP);
         KeyBindingHelper.registerKeyBinding(CYCLE_DOWN);
         KeyBindingHelper.registerKeyBinding(OFFSET_LATER);
@@ -41,6 +52,14 @@ public class StepKeys {
         int earlier = consume(OFFSET_EARLIER);
         int taps = consume(TAP);
         int hud = consume(HUD_TOGGLE);
+        int panel = consume(PANEL);
+
+        // 默认键位是 Ctrl+Y，所以「还在默认键位」时才要求按住 Ctrl；
+        // 玩家把键改成别的之后就不用再按了（不然改键等于没改）。
+        if (panel != 0 && Minecraft.getInstance().screen == null
+                && (Screen.hasControlDown() || !PANEL.isDefault())) {
+            Minecraft.getInstance().setScreen(new PreviewScreen());
+        }
 
         if (up != 0 || down != 0) {
             cfg.cycleSeconds = StepConfig.clamp(cfg.cycleSeconds + 0.02 * (up - down), 0.2, 4.0);
@@ -53,12 +72,12 @@ public class StepKeys {
         if (hud != 0) {
             cfg.hud = !cfg.hud;
             cfg.save();
-            StepHud.message(cfg.hud ? "HUD 开" : "HUD 关");
+            StepHud.forceMessage(cfg.hud ? "HUD 开" : "HUD 关");
         }
         for (int i = 0; i < taps; i++) {
             String msg = StepCommands.tap();
             if (msg != null) {
-                StepHud.message(msg);
+                StepHud.forceMessage(msg);
             }
         }
     }

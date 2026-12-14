@@ -218,6 +218,7 @@ Shift ×10、Ctrl ×0.1、相位还能 Alt ×0.01）、发声方式下拉（每�
 - 面板试听的「触拍后静音」不再冻结相位（模型还在走，位置才记得准）。
 - HUD 关掉后不再弹标记音提示；命令 / 按键的回执仍然显示。
 - NeoForge 端接上 Presence Footsteps 官方 `FootstepTimingEvent`（旧版 PF 自动退回 mixin 闸门）。
+- **Fabric 端同步 0.5.4**（`ysmstep-0.5.4-fabric.jar`）：两拍落点、触拍落点校准、HUD 消息开关。
 
 ### 0.5.3（2026-11-14）
 
