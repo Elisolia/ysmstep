@@ -109,8 +109,6 @@ public class StepTimer {
                 wasMoving = false;
                 lastMarkerPhase = -1.0;
                 rememberBeats(cycleTicksNow, true);
-                // 停在上一拍的位置：下一段起步时摇晃相位从 0 开始，不会跳
-                phase = lastBeat;
             }
             publishPhase();
             heartbeat(p);
@@ -133,8 +131,6 @@ public class StepTimer {
             wasMoving = true;
             lastMarkerPhase = -1.0;
             rememberBeats(cycle, true);
-            // 从上一拍起步：摇晃相位从 0 开始，第一声在下一拍
-            phase = lastBeat;
         }
 
         double prev = phase;

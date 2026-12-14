@@ -274,7 +274,8 @@ public class PreviewScreen extends Screen {
                 () -> Component.literal("触拍校准　" + Math.min(StepCommands.tapProgress(), 4) + " / 4"),
                 () -> StepCommands.tapProgress() > 0, b -> onTap());
         tapBtn.setTooltip(Tooltip.create(Component.literal(
-                "跟着模型脚步落地连点 4 下以上，自动算出动画周期。\n"
+                "跟着模型脚步落地连点 4 下以上：自动算出动画周期，\n"
+                        + "并按你点下去的相位校准「半步 / 一步」两个落点。\n"
                         + "面板打开时节拍器静音，你按一下响一声，方便对拍子。")));
         addRenderableWidget(tapBtn);
         y += ROW_H + ROW_GAP;
@@ -439,7 +440,8 @@ public class PreviewScreen extends Screen {
         Minecraft mc = Minecraft.getInstance();
         boolean viaPf = PFCompat.requestOneStep(mc.player);
         String msg = viaPf ? "试听（Presence Footsteps 音色）" : StepTimer.testStep();
-        String tap = StepCommands.tap();
+        double phase = playMode != 0 ? localPhase : YsmClient.TIMER.phase();
+        String tap = StepCommands.tap(phase);
         if (tap != null) {
             msg = tap;
         }
@@ -486,12 +488,13 @@ public class PreviewScreen extends Screen {
     @Override
     public void tick() {
         super.tick();
-        if (tapPauseTicks > 0) {
-            tapPauseTicks--;
-            return;
-        }
         if (playMode == 0) {
             return;
+        }
+        // 触拍后的静音期：相位照常走（模型也在走），只是不响，免得盖住你点的拍子
+        boolean paused = tapPauseTicks > 0;
+        if (paused) {
+            tapPauseTicks--;
         }
         StepConfig cfg = YsmClient.CONFIG;
         double T = Math.max(2.0, cfg.cycleSeconds * 20.0 * (playMode == 2 ? cfg.runFactor : 1.0));
@@ -516,8 +519,10 @@ public class PreviewScreen extends Screen {
             localNextA = !wasA;
             localLastBeat = localNextBeat;
             localNextBeat = wasA ? b : a;
-            StepTimer.testStep();
-            YsmClient.TIMER.stepFlash = 4;
+            if (!paused) {
+                StepTimer.testStep();
+                YsmClient.TIMER.stepFlash = 4;
+            }
         }
     }
 
