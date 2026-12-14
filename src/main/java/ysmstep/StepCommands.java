@@ -29,6 +29,7 @@ public class StepCommands {
                 .executes(ctx -> status());
 
         sub(root, "status", StepCommands::status);
+        sub(root, "markers", () -> tell(MarkerBeat.dump()));
         sub(root, "test", () -> tell(StepTimer.testStep()));
         sub(root, "hud", () -> {
             YsmClient.CONFIG.hud = !YsmClient.CONFIG.hud;

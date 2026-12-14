@@ -3,7 +3,7 @@ plugins {
     id 'net.neoforged.moddev' version '2.0.148'
 }
 
-version = '0.5.3'
+version = '0.5.4'
 group = 'ysmstep'
 
 java {
@@ -22,7 +22,16 @@ tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
 }
 
+// apistub/ 里只有 Presence Footsteps 官方事件类的编译期占位（MIT，见文件头），
+// 让编译能通过；运行时真正的类由 PF 提供，jar 里排除掉，避免盖住 PF 的实现。
+sourceSets {
+    main {
+        java.srcDir 'apistub'
+    }
+}
+
 jar {
+    exclude 'eu/ha3/presencefootsteps/api/**'
     // 产物名带加载器后缀，和 Fabric 版一起放进 Release
     archiveFileName = "ysmstep-${project.version}-neoforge.jar"
     manifest {

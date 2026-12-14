@@ -42,4 +42,22 @@ public final class YsmStepEvents {
         StepCommands.register(event.getDispatcher());
         PreviewCommand.register(event.getDispatcher()); // 0.5.3 测试用，正式版删
     }
+
+    /**
+     * 截客户端的声音播放：模型里挂的 ysmstep:tick 会走到这里。
+     *
+     * 这一步就是整条链路的验证点 —— 收到了，说明 YSM 允许任意命名空间的声音 ID，
+     * 而且我们能在播放层看到它。
+     */
+    @SubscribeEvent
+    public static void onPlaySound(net.neoforged.neoforge.client.event.sound.PlaySoundEvent event) {
+        if (event.getSound() == null) {
+            return;
+        }
+        var id = event.getSound().getLocation();
+        if (MarkerSounds.isMarker(id)) {
+            event.setSound(null);   // 标记音本身不响，声音由我们补
+            MarkerBeat.onMarker();
+        }
+    }
 }

@@ -20,6 +20,10 @@ public final class YsmClient {
     public static void init() {
         YsmClient.CONFIG.load();
         PFCompat.detect();
+        // PF 带官方节拍事件时优先用它；没有（旧版）就继续走 mixin 闸门
+        if (PFCompat.apiPresent()) {
+            PFCompat.markEventInstalled(PFTimingHook.install());
+        }
     }
 
     /** 只处理「自己」——别人的脚步由 {@link RemoteSteps} 按档案重算。 */
