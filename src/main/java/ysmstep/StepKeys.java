@@ -75,12 +75,12 @@ public class StepKeys {
         if (hud != 0) {
             cfg.hud = !cfg.hud;
             cfg.save();
-            StepHud.message(cfg.hud ? "HUD 开" : "HUD 关");
+            StepHud.forceMessage(cfg.hud ? "HUD 开" : "HUD 关");
         }
         for (int i = 0; i < taps; i++) {
             String msg = StepCommands.tap();
             if (msg != null) {
-                StepHud.message(msg);
+                StepHud.forceMessage(msg);
             }
         }
     }

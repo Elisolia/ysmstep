@@ -60,8 +60,22 @@ public class StepHud {
         flashTicks = 60;
     }
 
-    /** 屏幕上显示一条短消息（也顺带打到聊天栏）。 */
+    /** 屏幕上显示一条短消息（也顺带打到聊天栏）—— 受 HUD 开关控制。 */
     public static void message(String text) {
+        if (YsmClient.CONFIG.hud || YsmClient.CONFIG.debug) {
+            send(text);
+        }
+    }
+
+    /**
+     * 强制显示一条短消息（不受 HUD 开关影响）。
+     * 只给「你主动做了动作、需要回执」的场合用：命令、按键、界面按钮。
+     */
+    public static void forceMessage(String text) {
+        send(text);
+    }
+
+    private static void send(String text) {
         lastMessage = text;
         messageTicks = 100;
         Minecraft mc = Minecraft.getInstance();

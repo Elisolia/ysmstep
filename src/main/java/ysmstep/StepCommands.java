@@ -300,7 +300,7 @@ public class StepCommands {
     }
 
     private static int tell(String text) {
-        StepHud.message(text);
+        StepHud.forceMessage(text);
         return 1;
     }
 }
